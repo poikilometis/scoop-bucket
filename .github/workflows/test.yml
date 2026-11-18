@@ -1,0 +1,52 @@
+name: Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['bucket/**', '.github/workflows/test.yml']
+  pull_request:
+    paths: ['bucket/**', '.github/workflows/test.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install with Scoop
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Scoop
+        run: |
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"
+          & "$env:RUNNER_TEMP\install-scoop.ps1" -RunAsAdmin
+          "$HOME\scoop\shims" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Autoupdate reproduces the manifest
+        run: |
+          & "$HOME\scoop\apps\scoop\current\bin\checkver.ps1" -App windowdock -Dir "$PWD\bucket" -ForceUpdate
+          git diff --exit-code -- bucket/windowdock.json
+      - name: Install, start and uninstall WindowDock
+        run: |
+          $manifest = Get-Content bucket/windowdock.json -Raw | ConvertFrom-Json
+          scoop install "$PWD\bucket\windowdock.json"
+          $app = "$HOME\scoop\apps\windowdock\current"
+          if (-not (Test-Path "$app\WindowDock.exe")) { throw 'WindowDock.exe was not installed.' }
+          $out = Join-Path $env:RUNNER_TEMP 'version.txt'
+          $run = Start-Process -FilePath "$app\WindowDock.exe" -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out
+          $version = (Get-Content $out -Raw).Trim()
+          if ($run.ExitCode -ne 0 -or $version -ne $manifest.version) { throw "Expected version $($manifest.version), got '$version' (exit $($run.ExitCode))." }
+          if ((Get-Item "$app\data").LinkType -ne 'Junction' -or -not (Test-Path "$HOME\scoop\persist\windowdock\data")) { throw 'The data folder is not persisted.' }
+          if (-not (Test-Path "$HOME\scoop\shims\WindowDock.exe")) { throw 'The WindowDock command was not created.' }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps\WindowDock.lnk")) { throw 'The Start menu shortcut was not created.' }
+          scoop uninstall windowdock
+          if (Test-Path "$HOME\scoop\apps\windowdock") { throw 'WindowDock was not uninstalled.' }
+          if (-not (Test-Path "$HOME\scoop\persist\windowdock\data")) { throw 'Uninstalling removed the persisted data folder.' }
+          Write-Host "WindowDock $version installs, starts and uninstalls through Scoop."
